@@ -1,0 +1,162 @@
+name: Build Xiaomi Fog Kernel (KernelSU + SUSFS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: 'Nama file defconfig (kosongkan untuk deteksi otomatis)'
+        required: false
+        default: ''
+      susfs_branch:
+        description: 'Branch susfs4ksu'
+        required: false
+        default: 'kernel-4.19'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio curl flex git kmod libelf-dev libssl-dev lld llvm python3 python-is-python3 unzip wget xz-utils zip
+
+      - name: Download ZyC Clang Toolchain
+        run: |
+          mkdir -p $HOME/clang
+          cd $HOME/clang
+          CLANG_URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest | grep "browser_download_url.*tar.gz" | cut -d '"' -f 4 | head -n 1)
+          wget -q "$CLANG_URL" -O clang.tar.gz
+          tar -xzf clang.tar.gz
+          rm -f clang.tar.gz
+
+      - name: Setup KernelSU-Next (Non-GKI 4.19)
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s next
+
+      - name: Clone and Apply SUSFS Patches
+        run: |
+          git clone --depth=1 -b ${{ github.event.inputs.susfs_branch || 'kernel-4.19' }} https://gitlab.com/simonpunk/susfs4ksu.git $HOME/susfs4ksu
+          cp -r $HOME/susfs4ksu/kernel_patches/fs/* fs/
+          cp -r $HOME/susfs4ksu/kernel_patches/include/linux/* include/linux/
+
+          echo "=== Applying Kernel SUSFS Patch ==="
+          if ! patch -p1 --forward < $HOME/susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch; then
+            echo "::error::Konflik patch SUSFS terdeteksi! Menampilkan isi file .rej:"
+            find . -name "*.rej" -exec head -n 200 {} +
+            exit 1
+          fi
+
+          echo "=== Applying KernelSU SUSFS Patch ==="
+          KSU_DIR=$( [ -d "KernelSU-Next" ] && echo "KernelSU-Next" || echo "KernelSU" )
+          cd "$KSU_DIR"
+          if ! patch -p1 --forward < $HOME/susfs4ksu/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch; then
+            echo "::error::Konflik patch pada $KSU_DIR! Menampilkan isi file .rej:"
+            find . -name "*.rej" -exec head -n 200 {} +
+            exit 1
+          fi
+
+      - name: Configure Defconfig with KernelSU & SUSFS Flags
+        run: |
+          if [ -n "${{ github.event.inputs.defconfig }}" ]; then
+            DEFCONFIG="${{ github.event.inputs.defconfig }}"
+          elif [ -f "arch/arm64/configs/vendor/fog-perf_defconfig" ]; then
+            DEFCONFIG="vendor/fog-perf_defconfig"
+          elif [ -f "arch/arm64/configs/fog-perf_defconfig" ]; then
+            DEFCONFIG="fog-perf_defconfig"
+          elif [ -f "arch/arm64/configs/fog_defconfig" ]; then
+            DEFCONFIG="fog_defconfig"
+          else
+            echo "::error::File defconfig fog tidak ditemukan!"
+            ls -la arch/arm64/configs/ arch/arm64/configs/vendor/ || true
+            exit 1
+          fi
+
+          echo "DEFCONFIG=$DEFCONFIG" >> $GITHUB_ENV
+          CONFIG_PATH="arch/arm64/configs/$DEFCONFIG"
+
+          cat << 'EOF' >> "$CONFIG_PATH"
+
+          # KernelSU & SUSFS Configuration
+          CONFIG_KSU=y
+          CONFIG_KPROBES=y
+          CONFIG_HAVE_KPROBES=y
+          CONFIG_KPROBE_EVENTS=y
+          CONFIG_OVERLAY_FS=y
+          CONFIG_KSU_SUSFS=y
+          CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_PATH=y
+          CONFIG_KSU_SUSFS_SUS_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SUS_KSTAT=y
+          CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y
+          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
+          CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
+          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+          CONFIG_KSU_SUSFS_ENABLE_LOG=y
+          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+          CONFIG_KSU_SUSFS_SUS_SU=y
+          EOF
+
+      - name: Compile Kernel
+        run: |
+          export PATH="$HOME/clang/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="aghiltri"
+          export KBUILD_BUILD_HOST="github-actions"
+
+          make -j$(nproc --all) O=out ARCH=arm64 "$DEFCONFIG"
+          make -j$(nproc --all) O=out \
+            ARCH=arm64 \
+            CC=clang \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip
+
+      - name: Package AnyKernel3 Flashable ZIP
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git $HOME/AnyKernel3
+          rm -rf $HOME/AnyKernel3/.git $HOME/AnyKernel3/modules $HOME/AnyKernel3/patch $HOME/AnyKernel3/ramdisk
+
+          sed -i 's/kernel.string=.*/kernel.string=Fog-NetHunter-SUSFS by aghiltri/' $HOME/AnyKernel3/anykernel.sh
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/' $HOME/AnyKernel3/anykernel.sh
+          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|' $HOME/AnyKernel3/anykernel.sh
+          sed -i 's/is_slot_device=0;/is_slot_device=auto;/' $HOME/AnyKernel3/anykernel.sh
+
+          if [ -f "out/arch/arm64/boot/Image.gz-dtb" ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb $HOME/AnyKernel3/
+          elif [ -f "out/arch/arm64/boot/Image.gz" ]; then
+            cp out/arch/arm64/boot/Image.gz $HOME/AnyKernel3/
+          else
+            echo "::error::Biner kernel hasil kompilasi tidak ditemukan!"
+            exit 1
+          fi
+
+          [ -f "out/arch/arm64/boot/dtbo.img" ] && cp out/arch/arm64/boot/dtbo.img $HOME/AnyKernel3/
+
+          cd $HOME/AnyKernel3
+          ZIP_NAME="Fog-NetHunter-SUSFS-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "$HOME/$ZIP_NAME" * -x .git README.md *placeholder
+          echo "ZIP_PATH=$HOME/$ZIP_NAME" >> $GITHUB_ENV
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      - name: Upload Flashable Kernel ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_PATH }}
