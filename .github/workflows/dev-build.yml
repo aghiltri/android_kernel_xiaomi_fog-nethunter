@@ -1,4 +1,4 @@
-name: Build Redmi 10C Kernel (Pyro-Paimon-DEV)
+name: Build Redmi 10C Kernel (DEV) (Columbina-Hyposelenia-少女)
 
 on:
   workflow_dispatch:
@@ -39,5 +39,20 @@ jobs:
       - name: Upload Flashable Zip
         uses: actions/upload-artifact@v6
         with:
-          name: Pyro-Paimon-Kernel-Fog
-          path: out/Pyro-Paimon*.zip
+          name: Columbina-Hyposelenia-Kernel-Fog
+          path: out/Columbina-Hyposelenia*.zip
+
+      - name: Upload Separate DTB
+        uses: actions/upload-artifact@v6
+        with:
+          name: Columbina-Hyposelenia-DTB-Fog
+          path: out/dtb
+
+      - name: Copy .config
+        run: cp out/.config out/config.txt
+  
+      - name: Upload .config
+        uses: actions/upload-artifact@v6
+        with:
+          name: fog-config
+          path: out/config.txt
