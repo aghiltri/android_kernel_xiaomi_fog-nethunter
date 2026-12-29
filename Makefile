@@ -11,6 +11,9 @@ NAME = "People's Front"
 # Comments in this file are targeted only to the developer, do not
 # expect to learn how to build the kernel reading this file.
 
+# very experimental, not for booting, let alone daily use.
+subdir-ccflags-y += -O3
+
 # That's our default target when none is given on the command line
 PHONY := _all
 _all:
