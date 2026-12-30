@@ -33,6 +33,13 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/filia-carissa/anykernel ../anykernel
 
+      - name: Setup Rust Toolchain for Kernel
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+          "$HOME/.cargo/bin/rustup" target add aarch64-unknown-none-softfloat
+          
+
       - name: Apply BakaSU & Run Build Script
         run: |
           chmod +x addbakasu.sh build.sh
