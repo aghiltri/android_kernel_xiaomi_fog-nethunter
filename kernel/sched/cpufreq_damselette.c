@@ -224,8 +224,13 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	unsigned int freq = arch_scale_freq_invariant() ?
 				policy->cpuinfo.max_freq : policy->cur;
 
-	freq = map_util_freq(util, freq, max);
-	trace_sugov_next_freq(policy->cpu, util, max, freq);
+	/* Damselette: force more aggressive headroom (around 1.5x) */
+	unsigned long boosted_util = util + (util >> 1);
+	if (boosted_util > max)
+		boosted_util = max;
+
+	freq = map_util_freq(boosted_util, freq, max);
+	trace_sugov_next_freq(policy->cpu, boosted_util, max, freq);
 
 	if (freq == sg_policy->cached_raw_freq && !sg_policy->need_freq_update)
 		return sg_policy->next_freq;
@@ -357,15 +362,20 @@ static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
 {
 	struct rq *rq = cpu_rq(sg_cpu->cpu);
 	unsigned long max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
+	unsigned long util;
 
 	sg_cpu->max = max;
 	sg_cpu->bw_dl = cpu_bw_dl(rq);
 
 #ifdef CONFIG_UCLAMP_TASK
-	return cpu_util_cfs(cpu_rq(sg_cpu->cpu));
+	util = cpu_util_cfs(rq);
 #else
-	return stune_util(sg_cpu->cpu, 0, &sg_cpu->walt_load);
+	util = stune_util(sg_cpu->cpu, 0, &sg_cpu->walt_load);
 #endif
+
+	/* Damselette + WALT: push util +25% but keep it clamped to CPU capacity */
+	util = min(max, util + (util >> 2));
+	return util;
 }
 #else
 static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
@@ -377,6 +387,9 @@ static unsigned long sugov_get_util(struct sugov_cpu *sg_cpu)
 
 	sg_cpu->max = max;
 	sg_cpu->bw_dl = cpu_bw_dl(rq);
+
+	/* Damselette + SchedTune: push util_cfs up before boost evaluation */
+	util_cfs = min(max, util_cfs + (util_cfs >> 2));
 
 	return schedutil_cpu_util(sg_cpu->cpu, util_cfs, max,
 				  FREQUENCY_UTIL, NULL);
@@ -399,11 +412,11 @@ static bool sugov_iowait_reset(struct sugov_cpu *sg_cpu, u64 time,
 {
 	s64 delta_ns = time - sg_cpu->last_update;
 
-	/* Reset boost only if a tick has elapsed since last request */
-	if (delta_ns <= TICK_NSEC)
+	/* Damselette: hold reset longer to prevent boost from dropping between frames */
+	if (delta_ns <= (28ULL * NSEC_PER_MSEC))
 		return false;
 
-	sg_cpu->iowait_boost = set_iowait_boost ? sg_cpu->min : 0;
+	sg_cpu->iowait_boost = set_iowait_boost ? SCHED_CAPACITY_SCALE : 0;
 	sg_cpu->iowait_boost_pending = set_iowait_boost;
 
 	return true;
@@ -436,20 +449,13 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 	if (!set_iowait_boost)
 		return;
 
-	/* Ensure boost doubles only one time at each request */
+	/* Ensure boost applies only one time at each request */
 	if (sg_cpu->iowait_boost_pending)
 		return;
 	sg_cpu->iowait_boost_pending = true;
 
-	/* Double the boost at each request */
-	if (sg_cpu->iowait_boost) {
-		sg_cpu->iowait_boost =
-			min_t(unsigned int, sg_cpu->iowait_boost << 1, SCHED_CAPACITY_SCALE);
-		return;
-	}
-
-	/* First wakeup after IO: start with minimum boost */
-	sg_cpu->iowait_boost = sg_cpu->min;
+	/* Damselette: jump straight to full capacity on I/O wakeup */
+	sg_cpu->iowait_boost = SCHED_CAPACITY_SCALE;
 }
 
 /**
@@ -602,7 +608,7 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 		 * idle now (and clear iowait_boost for it).
 		 */
 		delta_ns = time - j_sg_cpu->last_update;
-		if (delta_ns > stale_ns) {
+		if (delta_ns > (stale_ns << 1)) {
 			sugov_iowait_reset(j_sg_cpu, time, false);
 			continue;
 		}
@@ -634,9 +640,7 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
 	unsigned int next_f;
 
-	if (flags & SCHED_CPUFREQ_PL)
-		return;
-
+	/* Damselette: still take WALT utility even if there is a PL flag */
 	sg_cpu->util = sugov_get_util(sg_cpu);
 	sg_cpu->flags = flags;
 	raw_spin_lock(&sg_policy->update_lock);
@@ -646,8 +650,8 @@ sugov_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 
 	ignore_dl_rate_limit(sg_cpu, sg_policy);
 
-	if (sugov_should_update_freq(sg_policy, time) &&
-	    !(flags & SCHED_CPUFREQ_CONTINUE)) {
+	/* Damselette: don't skip updates just because SCHED_CPUFREQ_CONTINUE */
+	if (sugov_should_update_freq(sg_policy, time)) {
 		next_f = sugov_next_freq_shared(sg_cpu, time);
 
 		if (sg_policy->policy->fast_switch_enabled)
@@ -717,10 +721,8 @@ static ssize_t up_rate_limit_us_store(struct gov_attr_set *attr_set,
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
 	struct sugov_policy *sg_policy;
-	unsigned int rate_limit_us;
-
-	if (kstrtouint(buf, 10, &rate_limit_us))
-		return -EINVAL;
+	/* Damselette: permanent lock to 1 us (ignore ROM/user input) */
+	const unsigned int rate_limit_us = 1;
 
 	tunables->up_rate_limit_us = rate_limit_us;
 
@@ -737,10 +739,8 @@ static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
 	struct sugov_policy *sg_policy;
-	unsigned int rate_limit_us;
-
-	if (kstrtouint(buf, 10, &rate_limit_us))
-		return -EINVAL;
+	/* Damselette: permanent lock to 25000 us / 25 ms */
+	const unsigned int rate_limit_us = 25000;
 
 	tunables->down_rate_limit_us = rate_limit_us;
 
@@ -776,7 +776,7 @@ static struct kobj_type sugov_tunables_ktype = {
 
 /********************** cpufreq governor interface *********************/
 
-static struct cpufreq_governor schedutil_gov;
+static struct cpufreq_governor damselette_gov;
 
 static struct sugov_policy *sugov_policy_alloc(struct cpufreq_policy *policy)
 {
@@ -942,11 +942,9 @@ static int sugov_init(struct cpufreq_policy *policy)
 	}
 
 	tunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
-	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
-	
-	tunables->up_rate_limit_us = 100;
-    tunables->down_rate_limit_us = 50000;
-
+	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);	
+	tunables->up_rate_limit_us = 1;
+    tunables->down_rate_limit_us = 25000;
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;
 
@@ -954,9 +952,9 @@ static int sugov_init(struct cpufreq_policy *policy)
 
 	sugov_tunables_restore(policy);
 
-	ret = kobject_init_and_add(&tunables->attr_set.kobj, &sugov_tunables_ktype,
+		ret = kobject_init_and_add(&tunables->attr_set.kobj, &sugov_tunables_ktype,
 				   get_governor_parent_kobj(policy), "%s",
-				   schedutil_gov.name);
+				   damselette_gov.name);
 	if (ret)
 		goto fail;
 
@@ -1089,8 +1087,8 @@ static void sugov_limits(struct cpufreq_policy *policy)
 	sg_policy->limits_changed = true;
 }
 
-static struct cpufreq_governor schedutil_gov = {
-	.name			= "schedutil",
+static struct cpufreq_governor damselette_gov = {
+	.name			= "damselette",
 	.owner			= THIS_MODULE,
 	.dynamic_switching	= true,
 	.init			= sugov_init,
@@ -1100,15 +1098,15 @@ static struct cpufreq_governor schedutil_gov = {
 	.limits			= sugov_limits,
 };
 
-#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL
+#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_DAMSELETTE
 struct cpufreq_governor *cpufreq_default_governor(void)
 {
-	return &schedutil_gov;
+	return &damselette_gov;
 }
 #endif
 
-static int __init sugov_register(void)
+static int __init damselette_register(void)
 {
-	return cpufreq_register_governor(&schedutil_gov);
+	return cpufreq_register_governor(&damselette_gov);
 }
-fs_initcall(sugov_register);
+fs_initcall(damselette_register);
