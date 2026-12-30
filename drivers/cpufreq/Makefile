@@ -9,7 +9,19 @@ obj-$(CONFIG_CPU_FREQ_STAT)             += cpufreq_stats.o
 obj-$(CONFIG_CPU_FREQ_TIMES)		+= cpufreq_times.o
 
 # CPUfreq governors
-obj-y += cpufreq_columbina.o
+
+obj-$(CONFIG_CPU_FREQ_GOV_COLUMBINA) += cpufreq_columbina_mod.o
+cpufreq_columbina_mod-y := cpufreq_columbina.o columbina_core.o
+CFLAGS_REMOVE_cpufreq_columbina.o := $(CC_FLAGS_LTO)
+$(obj)/columbina_core.o: $(src)/columbina_core.rs FORCE
+	rustc --crate-type=staticlib \
+	      --target=aarch64-unknown-none-softfloat \
+	      -C opt-level=2 \
+	      -C panic=abort \
+	      -C relocation-model=pic \
+	      -C code-model=small \
+	      --emit=obj -o $@ $<
+
 # obj-$(CONFIG_CPU_FREQ_GOV_PERFORMANCE)	+= cpufreq_performance.o
 # obj-$(CONFIG_CPU_FREQ_GOV_POWERSAVE)	+= cpufreq_powersave.o
 # obj-$(CONFIG_CPU_FREQ_GOV_USERSPACE)	+= cpufreq_userspace.o
