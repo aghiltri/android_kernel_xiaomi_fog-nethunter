@@ -30,7 +30,8 @@ make O=out \
     -e LTO_CLANG \
     -d THINLTO \
     -d LTO_CLANG_THIN \
-    -e RELR
+    -e RELR \
+    -e LLVM_POLLY
 
 make O=out \
      ARCH=arm64 \
