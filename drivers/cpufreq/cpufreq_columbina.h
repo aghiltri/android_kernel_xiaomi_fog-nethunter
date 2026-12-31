@@ -10,6 +10,10 @@
  * published by the Free Software Foundation.
  */
 
+#ifndef _CPUFREQ_COLUMBINA_H
+#define _CPUFREQ_COLUMBINA_H
+
+#include <linux/types.h>
 #include "cpufreq_governor.h"
 
 struct moon_policy_dbs_info {
@@ -31,33 +35,35 @@ struct moon_ops {
 };
 
 struct moon_dbs_tuners {
-    unsigned int powersave_bias;
-    unsigned int io_is_busy;
-    unsigned int columbina_mode;
+	unsigned int powersave_bias;
+	unsigned int io_is_busy;
+	unsigned int columbina_mode;
 	unsigned int down_differential;
 };
 
-//Rust support.
+/* Rust FFI structures - must match #[repr(C)] layout in columbina_core.rs */
 struct moon_tuners_input {
-	unsigned int up_threshold;
-	unsigned int down_differential;
-	unsigned char io_is_busy;
-	unsigned char columbina_mode;
-	unsigned int sampling_down_factor;
+	u32 up_threshold;
+	u32 down_differential;
+	u8 io_is_busy;
+	u8 columbina_mode;
+	u32 sampling_down_factor;
 };
 
 struct moon_decision {
-	unsigned int next_freq;
-	unsigned int updated_load;
-	unsigned int rate_mult;
-	unsigned char action;
+	u32 next_freq;
+	u32 updated_load;
+	u32 rate_mult;
+	u8 action;
 };
 
 extern struct moon_decision rust_moon_decide(
-	unsigned int raw_load,
-	unsigned int prev_load,
-	unsigned int cur_freq,
-	unsigned int min_freq,
-	unsigned int max_freq,
+	u32 raw_load,
+	u32 prev_load,
+	u32 cur_freq,
+	u32 min_freq,
+	u32 max_freq,
 	struct moon_tuners_input tuners
 );
+
+#endif /* _CPUFREQ_COLUMBINA_H */
