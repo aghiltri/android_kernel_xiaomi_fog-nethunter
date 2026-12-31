@@ -2,9 +2,15 @@
 
 use core::panic::PanicInfo;
 
+extern "C" {
+    fn panic(fmt: *const u8, ...) -> !;
+}
+
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
-    loop {}
+fn rust_panic(_info: &PanicInfo) -> ! {
+    unsafe {
+        panic(b"cpufreq_columbina: rust_moon_decide panicked!\n\0".as_ptr());
+    }
 }
 
 #[repr(C)]
@@ -33,26 +39,26 @@ pub extern "C" fn rust_moon_decide(
     max_freq: u32,
     tuners: MoonTunersInput,
 ) -> MoonDecision {
-
-    let mut load = raw_load;
+    let mut load = raw_load.min(100);
+    let prev = prev_load.min(100);
 
     if tuners.io_is_busy != 0 {
         if load > 50 && cur_freq > (max_freq / 2) {
             load = 100;
         } else {
-            load += (100 - load) / 2;
+            load += 100u32.saturating_sub(load) / 2;
         }
     }
 
-    if load <= prev_load + 35 {
-        load = (load * 3 + prev_load) / 4;
+    if load <= prev.saturating_add(35) {
+        load = (load * 3 + prev) / 4;
     }
-    if load.abs_diff(prev_load) < 3 {
-        load = prev_load;
+    if load.abs_diff(prev) < 3 {
+        load = prev;
     }
 
     let saved_load = load;
-    
+
     if tuners.columbina_mode != 0 {
         load = 100;
     }
@@ -67,10 +73,10 @@ pub extern "C" fn rust_moon_decide(
             next_freq: max_freq,
             updated_load: saved_load,
             rate_mult,
-            action: 1, // Boost
+            action: 1,
         }
     } else {
-        if load + tuners.down_differential > tuners.up_threshold {
+        if load.saturating_add(tuners.down_differential) > tuners.up_threshold {
             return MoonDecision {
                 next_freq: cur_freq,
                 updated_load: saved_load,
@@ -79,13 +85,13 @@ pub extern "C" fn rust_moon_decide(
             };
         }
 
-        let range = (max_freq - min_freq) as u64;
-        let mut freq_next = min_freq + ((load as u64 * range) / 100) as u32;
+        let range = max_freq.saturating_sub(min_freq) as u64;
+        let mut freq_next = min_freq.saturating_add(((load as u64 * range) / 100) as u32);
 
         if freq_next < cur_freq {
             let max_drop = ((range * 20) / 100) as u32;
-            if (cur_freq - freq_next) > max_drop {
-                freq_next = cur_freq - max_drop;
+            if cur_freq.saturating_sub(freq_next) > max_drop {
+                freq_next = cur_freq.saturating_sub(max_drop);
             }
         }
 
