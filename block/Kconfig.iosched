@@ -42,11 +42,15 @@ choice
 
 	config DEFAULT_LULLABY
 		bool "Lullaby" if IOSCHED_LULLABY=y
+
+	config DEFAULT_ADIOS
+        bool "Adios" if IOSCHED_ADIOS=y
 		
 endchoice
 
 config DEFAULT_IOSCHED
 	string
+	default "adios" if DEFAULT_ADIOS
 	default "anxiety" if DEFAULT_ANXIETY
 	default "columbina" if DEFAULT_COLUMBINA
 	default "lullaby" if DEFAULT_LULLABY
