@@ -705,7 +705,7 @@ KBUILD_CFLAGS   += -O3
 
 # LLVM Polly
 ifdef CONFIG_LLVM_POLLY
-  KBUILD_CFLAGS += -mllvm -polly -mllvm -polly-vectorizer=stripmine
+  KBUILD_CFLAGS += -mllvm -polly
 endif
 endif
 
