@@ -14,7 +14,7 @@ cpufreq_columbina_mod-y := cpufreq_columbina.o columbina_core.o
 
 CFLAGS_REMOVE_cpufreq_columbina.o := $(CC_FLAGS_LTO) -mllvm -polly
 
-RUST_TARGET := aarch64-unknown-none
+RUST_TARGET := aarch64-unknown-none-softfloat
 
 $(obj)/columbina_core.o: $(src)/columbina_core.rs FORCE
 	rustc --crate-type=staticlib \
@@ -25,7 +25,6 @@ $(obj)/columbina_core.o: $(src)/columbina_core.rs FORCE
 	      -C relocation-model=static \
 	      -C code-model=small \
 	      -C target-cpu=cortex-a73 \
-	      -C target-feature=-fp-armv8,-neon \
 	      -C no-redzone=y \
 	      --emit=obj -o $@ $<
 
