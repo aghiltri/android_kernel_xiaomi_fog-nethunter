@@ -702,6 +702,16 @@ ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
 KBUILD_CFLAGS   += -Os
 else
 KBUILD_CFLAGS   += -O3
+
+# LLVM Polly
+ifdef CONFIG_LLVM_POLLY
+  KBUILD_CFLAGS += -mllvm -polly \
+                    -mllvm -polly-vectorizer=stripmine \
+                    -mllvm -polly-optimizer=none \
+                    -mllvm -polly-parallel \
+                    -mllvm -polly-ast-use-context \
+                    -mllvm -polly-detect-unprofitable \
+                    -mllvm -polly-allow-nonaffine
 endif
 
 # Tell gcc to never replace conditional load with a non-conditional one
