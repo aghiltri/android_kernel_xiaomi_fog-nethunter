@@ -60,3 +60,5 @@ $(obj)/lullaby_core.o: $(src)/lullaby_core.rs FORCE
 	      -C target-cpu=cortex-a73 \
 	      -C no-redzone=y \
 	      --emit=obj -o $@ $<
+
+CFLAGS_adios.o += -std=gnu11 -Wno-declaration-after-statement
