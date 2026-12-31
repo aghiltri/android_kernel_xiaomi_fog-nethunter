@@ -56,7 +56,7 @@ config DEFAULT_IOSCHED
 	default "lullaby" if DEFAULT_LULLABY
 	default "deadline" if DEFAULT_DEADLINE
 
-config IOSCHED_ADIOS
+config MQ_IOSCHED_ADIOS
 	tristate "Adios I/O scheduler"
 	default y
 	---help---
