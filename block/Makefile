@@ -49,7 +49,7 @@ CFLAGS_REMOVE_lullaby-iosched.o := $(CC_FLAGS_LTO) -mllvm -polly
 RUST_TARGET := aarch64-unknown-none-softfloat
 
 $(obj)/lullaby_core.o: $(src)/lullaby_core.rs FORCE
-	rustc --crate-type=staticlib \
+	rustc --crate-type=lib \
 	      --target=$(RUST_TARGET) \
 	      --edition=2021 \
 	      -C opt-level=2 \
