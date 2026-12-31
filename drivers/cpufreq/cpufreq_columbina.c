@@ -253,29 +253,36 @@ static ssize_t columbina_mode_store(struct gov_attr_set *attr_set, const char *b
 gov_show_one(moon, down_differential);
 static ssize_t store_down_differential(struct gov_attr_set *attr_set, const char *buf, size_t count)
 {
-    struct dbs_data *dbs_data = to_dbs_data(attr_set);
-    struct moon_dbs_tuners *moon_tuners = dbs_data->tuners;
-    unsigned int input;
-    if (sscanf(buf, "%u", &input) != 1 || input > 100) return -EINVAL;
-    moon_tuners->down_differential = input;
-    return count;
+	struct dbs_data *dbs_data = to_dbs_data(attr_set);
+	struct moon_dbs_tuners *moon_tuners = dbs_data->tuners;
+	unsigned int input;
+
+	if (sscanf(buf, "%u", &input) != 1 || input >= dbs_data->up_threshold)
+		return -EINVAL;
+
+	moon_tuners->down_differential = input;
+	return count;
 }
 
 static ssize_t store_up_threshold(struct gov_attr_set *attr_set,
-                  const char *buf, size_t count)
+				  const char *buf, size_t count)
 {
-    struct dbs_data *dbs_data = to_dbs_data(attr_set);
-    unsigned int input;
-    int ret;
-    ret = sscanf(buf, "%u", &input);
+	struct dbs_data *dbs_data = to_dbs_data(attr_set);
+	struct moon_dbs_tuners *moon_tuners = dbs_data->tuners;
+	unsigned int input;
+	int ret;
 
-    if (ret != 1 || input > MAX_FREQUENCY_UP_THRESHOLD ||
-            input < MIN_FREQUENCY_UP_THRESHOLD) {
-        return -EINVAL;
-    }
+	ret = sscanf(buf, "%u", &input);
+	if (ret != 1 || input > MAX_FREQUENCY_UP_THRESHOLD ||
+			input < MIN_FREQUENCY_UP_THRESHOLD)
+		return -EINVAL;
 
-    dbs_data->up_threshold = input;
-    return count;
+	/* Automatically adjust down_differential if up_threshold is lowered below it */
+	if (moon_tuners->down_differential >= input)
+		moon_tuners->down_differential = input > 1 ? input - 1 : 0;
+
+	dbs_data->up_threshold = input;
+	return count;
 }
 
 static ssize_t store_sampling_down_factor(struct gov_attr_set *attr_set,
@@ -441,10 +448,10 @@ static void moon_start(struct cpufreq_policy *policy)
 {
 	struct moon_policy_dbs_info *dbs_info = to_dbs_info(policy->governor_data);
 
+	per_cpu(last_calculated_load, policy->cpu) = 0;
 	dbs_info->sample_type = OD_NORMAL_SAMPLE;
 	columbina_powersave_bias_init(policy);
 }
-
 static struct moon_ops moon_ops = {
 	.powersave_bias_target = generic_powersave_bias_target,
 };
