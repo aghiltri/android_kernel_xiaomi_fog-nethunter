@@ -614,7 +614,7 @@ static void latency_model_input(struct adios_data *ad,
 	struct latency_model_params *params;
 
 	local_irq_save(flags);
-	buckets = per_cpu_ptr(model->pcpu_buckets, __smp_processor_id());
+	buckets = per_cpu_ptr(model->pcpu_buckets, raw_smp_processor_id());
 
 	rcu_read_lock();
 	params = rcu_dereference(model->params);
@@ -817,11 +817,11 @@ static int to_word_depth(struct blk_mq_hw_ctx *hctx, unsigned int qdepth) {
 }
 
 // We limit the depth of request allocation for asynchronous and write requests
-static void adios_limit_depth(blk_opf_t opf, struct blk_mq_alloc_data *data) {
+static void adios_limit_depth(unsigned int opf, struct blk_mq_alloc_data *data) {
 	struct adios_data *ad = data->q->elevator->elevator_data;
 
 	// Do not throttle synchronous reads
-	if (op_is_sync(opf) && !op_is_write(opf))
+	if ((opf & REQ_SYNC) && !op_is_write(opf))
 		return;
 
 	data->shallow_depth = to_word_depth(data->hctx, ad->async_depth);
@@ -861,8 +861,8 @@ static void adios_merged_requests(struct request_queue *q, struct request *req,
 }
 
 // Try to merge a bio into an existing rq before associating it with an rq
-static bool adios_bio_merge(struct request_queue *q, struct bio *bio,
-		unsigned int nr_segs) {
+static bool adios_bio_merge(struct blk_mq_hw_ctx *hctx, struct bio *bio) {
+	struct request_queue *q = hctx->queue;
 	unsigned long flags;
 	struct adios_data *ad = q->elevator->elevator_data;
 	struct request *free = NULL;
@@ -874,7 +874,7 @@ static bool adios_bio_merge(struct request_queue *q, struct bio *bio,
 	if (!spin_trylock_irqsave(&ad->lock, flags))
 		return false;
 
-	ret = blk_mq_sched_try_merge(q, bio, nr_segs, &free);
+	ret = blk_mq_sched_try_merge(q, bio, &free);
 	spin_unlock_irqrestore(&ad->lock, flags);
 
 	if (free)
@@ -885,7 +885,7 @@ static bool adios_bio_merge(struct request_queue *q, struct bio *bio,
 
 static bool merge_or_insert_to_dl_tree(struct adios_data *ad,
 		struct request *rq, struct request_queue *q, struct list_head *free) {
-	if (blk_mq_sched_try_insert_merge(q, rq, free))
+	if (blk_mq_sched_try_insert_merge(q, rq))
 		return true;
 
 	bool dl_idx = adios_optype_not_read(rq);
@@ -911,17 +911,20 @@ static void insert_to_prio_queue(struct adios_data *ad,
 	};
 	atomic64_add(ifr.scalar, &ad->in_flight_rqs.atomic);
 
-	scoped_guard(spinlock_irqsave, &ad->pq_lock) {
+	{
+		unsigned long flags;
+		spin_lock_irqsave(&ad->pq_lock, flags);
 		bool was_empty = list_empty(&ad->prio_queue[pq_idx]);
 		list_add_tail(&rq->queuelist, &ad->prio_queue[pq_idx]);
 		if (was_empty)
 			set_adios_state(ad, ADIOS_STATE_PQ, pq_idx, true);
+		spin_unlock_irqrestore(&ad->pq_lock, flags);
 	}
 }
 
 // Insert a request into the scheduler (after Read & Write models stabilized)
 static void insert_request_post_stability(struct blk_mq_hw_ctx *hctx,
-		struct request *rq, blk_insert_t insert_flags, struct list_head *free) {
+		struct request *rq, bool at_head, struct list_head *free) {
 	struct request_queue *q = hctx->queue;
 	struct adios_data *ad = q->elevator->elevator_data;
 	struct adios_rq_data *rd = get_rq_data(rq);
@@ -936,7 +939,7 @@ static void insert_request_post_stability(struct blk_mq_hw_ctx *hctx,
 		rd->pred_lat = ad->lat_model_latency_limit;
 
 	/* Tier-0: BLK_MQ_INSERT_AT_HEAD Requests */
-	if (insert_flags & BLK_MQ_INSERT_AT_HEAD) {
+	if (at_head) {
 		insert_to_prio_queue(ad, rq, 0);
 		return;
 	}
@@ -950,10 +953,13 @@ static void insert_request_post_stability(struct blk_mq_hw_ctx *hctx,
 	 */
 	rq_is_flush = (rq->cmd_flags & REQ_OP_MASK) == REQ_OP_FLUSH;
 	if (eval_adios_state(ad, ADIOS_STATE_BP) || rq_is_flush) {
-		scoped_guard(spinlock_irqsave, &ad->barrier_lock) {
+		{
+			unsigned long flags;
+			spin_lock_irqsave(&ad->barrier_lock, flags);
 			if (rq_is_flush)
 				set_adios_state(ad, ADIOS_STATE_BP, 0, true);
 			list_add_tail(&rq->queuelist, &ad->barrier_queue);
+			spin_unlock_irqrestore(&ad->barrier_lock, flags);
 		}
 		return;
 	}
@@ -964,11 +970,11 @@ static void insert_request_post_stability(struct blk_mq_hw_ctx *hctx,
 
 // Insert a request into the scheduler (before Read & Write models stabilizes)
 static void insert_request_pre_stability(struct blk_mq_hw_ctx *hctx,
-		struct request *rq, blk_insert_t insert_flags, struct list_head *free) {
+		struct request *rq, bool at_head, struct list_head *free) {
 	struct adios_data *ad = hctx->queue->elevator->elevator_data;
 	struct adios_rq_data *rd = get_rq_data(rq);
 	u8 optype = adios_optype(rq);
-	u8 pq_idx = !(insert_flags & BLK_MQ_INSERT_AT_HEAD);
+	u8 pq_idx = !(at_head);
 	bool stable = false;
 
 	rd->managed = true;
@@ -993,7 +999,7 @@ static void insert_request_pre_stability(struct blk_mq_hw_ctx *hctx,
 // Insert multiple requests into the scheduler
 static void adios_insert_requests(struct blk_mq_hw_ctx *hctx,
 				   struct list_head *list,
-				   blk_insert_t insert_flags) {
+				   bool at_head) {
 	struct request_queue *q = hctx->queue;
 	struct adios_data *ad = q->elevator->elevator_data;
 	struct request *rq;
@@ -1001,7 +1007,8 @@ static void adios_insert_requests(struct blk_mq_hw_ctx *hctx,
 	LIST_HEAD(free);
 
 	do {
-	scoped_guard(spinlock_irqsave, &ad->lock)
+	unsigned long flags;
+	spin_lock_irqsave(&ad->lock, flags);
 	for (int i = 0; i < ADIOS_MAX_INSERTS_PER_LOCK; i++) {
 		if (list_empty(list)) {
 			stop = true;
@@ -1010,16 +1017,22 @@ static void adios_insert_requests(struct blk_mq_hw_ctx *hctx,
 		rq = list_first_entry(list, struct request, queuelist);
 		list_del_init(&rq->queuelist);
 		if (likely(ad->models_stable))
-			insert_request_post_stability(hctx, rq, insert_flags, &free);
+			insert_request_post_stability(hctx, rq, at_head, &free);
 		else
-			insert_request_pre_stability(hctx, rq, insert_flags, &free);
-	}} while (!stop);
+			insert_request_pre_stability(hctx, rq, at_head, &free);
+	}
+	spin_unlock_irqrestore(&ad->lock, flags);
+	} while (!stop);
 
-	blk_mq_free_requests(&free);
+	{
+		struct request *tmp;
+		list_for_each_entry_safe(rq, tmp, &free, queuelist)
+			blk_mq_free_request(rq);
+	}
 }
 
 // Prepare a request before it is inserted into the scheduler
-static void adios_prepare_request(struct request *rq) {
+static void adios_prepare_request(struct request *rq, struct bio *bio) {
 	struct adios_data *ad = rq->q->elevator->elevator_data;
 	struct adios_rq_data *rd;
 
@@ -1039,7 +1052,7 @@ static struct adios_rq_data *get_dl_first_rd(struct adios_data *ad, bool idx) {
 
 // Comparison function for sorting requests by block address
 static int cmp_rq_pos(void *priv,
-		const struct list_head *a, const struct list_head *b) {
+		struct list_head *a, struct list_head *b) {
 	struct request *rq_a = list_entry(a, struct request, queuelist);
 	struct request *rq_b = list_entry(b, struct request, queuelist);
 	u64 pos_a = blk_rq_pos(rq_a);
@@ -1097,7 +1110,8 @@ static bool fill_batch_queues(struct adios_data *ad, u64 tpl) {
 		bq_batch_order = ad->batch_order;
 
 	do {
-	scoped_guard(spinlock_irqsave, &ad->lock)
+	unsigned long flags;
+	spin_lock_irqsave(&ad->lock, flags);
 	for (int i = 0; i < ADIOS_MAX_DELETES_PER_LOCK; i++) {
 		bool has_base = false;
 
@@ -1162,7 +1176,9 @@ static bool fill_batch_queues(struct adios_data *ad, u64 tpl) {
 		optype_count[optype]++;
 		added_lat += rd->pred_lat;
 		count++;
-	}} while (!stop);
+	}
+	spin_unlock_irqrestore(&ad->lock, flags);
+	} while (!stop);
 
 	if (bq_batch_order == ADIOS_BO_ELEVATOR && ad->batch_count[page][1] > 1)
 			list_sort(NULL, &ad->batch_queue[page][1], cmp_rq_pos);
@@ -1248,7 +1264,8 @@ static inline bool bq_page_has_rq(u32 bq_state, bool page) {
 static struct request *dispatch_from_bq(struct adios_data *ad) {
 	struct request *rq;
 
-	guard(spinlock_irqsave)(&ad->bq_lock);
+	unsigned long flags;
+	spin_lock_irqsave(&ad->bq_lock, flags);
 
 	u32 state = get_adios_state(ad);
 	u32 bq_state = eval_this_adios_state(state, ADIOS_STATE_BQ);
@@ -1280,22 +1297,28 @@ static struct request *dispatch_from_bq(struct adios_data *ad) {
 		bool is_empty = !ad->bq_state[page];
 		if (is_empty)
 			set_adios_state(ad, ADIOS_STATE_BQ, page, false);
+		spin_unlock_irqrestore(&ad->bq_lock, flags);
 		return rq;
 	}
 
+	spin_unlock_irqrestore(&ad->bq_lock, flags);
 	return NULL;
 }
 
 // Dispatch a request from the priority queue
 static struct request *dispatch_from_pq(struct adios_data *ad) {
 	struct request *rq = NULL;
+	unsigned long flags;
 
-	guard(spinlock_irqsave)(&ad->pq_lock);
+	spin_lock_irqsave(&ad->pq_lock, flags);
 	u32 pq_state = eval_adios_state(ad, ADIOS_STATE_PQ);
 	u8  pq_idx = pq_state >> 1;
 	struct list_head *q = &ad->prio_queue[pq_idx];
 
-	if (unlikely(list_empty(q))) return NULL;
+	if (unlikely(list_empty(q))) {
+		spin_unlock_irqrestore(&ad->pq_lock, flags);
+		return NULL;
+	}
 
 	rq = list_first_entry(q, struct request, queuelist);
 	list_del_init(&rq->queuelist);
@@ -1303,6 +1326,7 @@ static struct request *dispatch_from_pq(struct adios_data *ad) {
 		set_adios_state(ad, ADIOS_STATE_PQ, pq_idx, false);
 		update_elv_direction(ad);
 	}
+	spin_unlock_irqrestore(&ad->pq_lock, flags);
 	return rq;
 }
 
@@ -1310,7 +1334,9 @@ static bool release_barrier_requests(struct adios_data *ad) {
 	u32 moved_count = 0;
 	LIST_HEAD(local_list);
 
-	scoped_guard(spinlock_irqsave, &ad->barrier_lock) {
+	{
+		unsigned long flags;
+		spin_lock_irqsave(&ad->barrier_lock, flags);
 		if (!list_empty(&ad->barrier_queue)) {
 			struct request *trq, *next;
 			bool first_barrier_moved = false;
@@ -1334,6 +1360,7 @@ static bool release_barrier_requests(struct adios_data *ad) {
 			if (list_empty(&ad->barrier_queue))
 				set_adios_state(ad, ADIOS_STATE_BP, 0, false);
 		}
+		spin_unlock_irqrestore(&ad->barrier_lock, flags);
 	}
 
 	if (!moved_count)
@@ -1350,8 +1377,11 @@ static bool release_barrier_requests(struct adios_data *ad) {
 				continue;
 		}
 
-		if (!list_empty(&free_list))
-			blk_mq_free_requests(&free_list);
+		if (!list_empty(&free_list)) {
+			struct request *rq, *tmp;
+			list_for_each_entry_safe(rq, tmp, &free_list, queuelist)
+				blk_mq_free_request(rq);
+		}
 	}
 
 	return true;
@@ -1378,8 +1408,12 @@ retry:
 	 */
 	if (eval_adios_state(ad, ADIOS_STATE_BP)) {
 		bool barrier_released = false;
-		scoped_guard(spinlock_irqsave, &ad->lock)
+		{
+			unsigned long flags;
+			spin_lock_irqsave(&ad->lock, flags);
 			barrier_released = release_barrier_requests(ad);
+			spin_unlock_irqrestore(&ad->lock, flags);
+		}
 		if (barrier_released)
 			goto retry;
 	}
@@ -1402,7 +1436,8 @@ static void update_timer_callback(struct timer_list *t) {
 }
 
 // Handle the completion of a request
-static void adios_completed_request(struct request *rq, u64 now) {
+static void adios_completed_request(struct request *rq) {
+	u64 now = ktime_get_ns();
 	struct adios_data *ad = rq->q->elevator->elevator_data;
 	struct adios_rq_data *rd = get_rq_data(rq);
 
@@ -1625,7 +1660,7 @@ static int adios_init_sched(struct request_queue *q, struct elevator_type *e) {
 	timer_setup(&ad->update_timer, update_timer_callback, 0);
 
 	/* We dispatch from request queue wide instead of hw queue */
-	blk_queue_flag_set(QUEUE_FLAG_SQ_SCHED, q);
+// blk_queue_flag_set(QUEUE_FLAG_SQ_SCHED, q);
 
 	ad->queue = q;
 	blk_stat_enable_accounting(q);
@@ -1689,7 +1724,7 @@ static void adios_exit_sched(struct elevator_queue *e) {
 	if (ad->dl_group_pool)
 		kmem_cache_destroy(ad->dl_group_pool);
 
-	blk_stat_disable_accounting(ad->queue);
+	/* blk_stat_disable_accounting(ad->queue); */
 
 	kfree(ad);
 }
@@ -1874,9 +1909,13 @@ static ssize_t adios_read_priority_store(
 	if (ret || prio < -20 || prio > 19)
 		return -EINVAL;
 
-	guard(spinlock_irqsave)(&ad->lock);
-	ad->dl_prio[0] = prio;
-	ad->dl_bias = 0;
+	{
+		unsigned long flags;
+		spin_lock_irqsave(&ad->lock, flags);
+		ad->dl_prio[0] = prio;
+		ad->dl_bias = 0;
+		spin_unlock_irqrestore(&ad->lock, flags);
+	}
 
 	return count;
 }
@@ -2033,7 +2072,7 @@ static struct elv_fs_entry adios_sched_attrs[] = {
 
 // Define the ADIOS scheduler type
 static struct elevator_type mq_adios = {
-	.ops = {
+	.ops.mq = {
 		.next_request		= elv_rb_latter_request,
 		.former_request		= elv_rb_former_request,
 		.limit_depth		= adios_limit_depth,
@@ -2051,6 +2090,7 @@ static struct elevator_type mq_adios = {
 		.init_sched			= adios_init_sched,
 		.exit_sched			= adios_exit_sched,
 	},
+	.uses_mq = true,
 	.elevator_attrs = adios_sched_attrs,
 	.elevator_name = "adios",
 	.elevator_owner = THIS_MODULE,
