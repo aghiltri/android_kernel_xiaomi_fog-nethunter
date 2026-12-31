@@ -3,6 +3,12 @@ if BLOCK
 
 menu "IO Schedulers"
 
+config IOSCHED_LULLABY
+	tristate "Lullaby I/O scheduler"
+	default y
+	---help---
+	  Lullaby I/O scheduler with Rust dispatch decision engine.
+
 config IOSCHED_COLUMBINA
     bool "Columbina I/O scheduler"
     default y
@@ -33,12 +39,17 @@ choice
         
     config DEFAULT_ANXIETY
 		bool "Anxiety" if IOSCHED_ANXIETY=y
+
+	config DEFAULT_LULLABY
+		bool "Lullaby" if IOSCHED_LULLABY=y
+		
 endchoice
 
 config DEFAULT_IOSCHED
 	string
 	default "anxiety" if DEFAULT_ANXIETY
 	default "columbina" if DEFAULT_COLUMBINA
+	default "lullaby" if DEFAULT_LULLABY
 	default "deadline" if DEFAULT_DEADLINE
 
 config IOSCHED_ADIOS
