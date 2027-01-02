@@ -38,8 +38,11 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
           echo "$HOME/.cargo/bin" >> $GITHUB_PATH
           source "$HOME/.cargo/env"
+          rustup target add aarch64-unknown-none-softfloat
           rustup target add aarch64-unknown-none
           rustup component add rust-src
+          rustup target list --installed
+          rustc --print sysroot
 
       - name: Apply BakaSU & Run Build Script
         run: |

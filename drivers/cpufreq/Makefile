@@ -9,12 +9,12 @@ obj-$(CONFIG_CPU_FREQ_STAT)             += cpufreq_stats.o
 obj-$(CONFIG_CPU_FREQ_TIMES)		+= cpufreq_times.o
 
 # CPUfreq governors
-
 obj-$(CONFIG_CPU_FREQ_GOV_COLUMBINA) += cpufreq_columbina_mod.o
 cpufreq_columbina_mod-y := cpufreq_columbina.o columbina_core.o
-CFLAGS_REMOVE_cpufreq_columbina.o := $(CC_FLAGS_LTO)
 
-RUST_TARGET := aarch64-unknown-none
+CFLAGS_REMOVE_cpufreq_columbina.o := $(CC_FLAGS_LTO) -mllvm -polly
+
+RUST_TARGET := aarch64-unknown-none-softfloat
 
 $(obj)/columbina_core.o: $(src)/columbina_core.rs FORCE
 	rustc --crate-type=staticlib \
@@ -22,16 +22,17 @@ $(obj)/columbina_core.o: $(src)/columbina_core.rs FORCE
 	      --edition=2021 \
 	      -C opt-level=2 \
 	      -C panic=abort \
-	      -C relocation-model=pic \
+	      -C relocation-model=static \
 	      -C code-model=small \
 	      -C target-cpu=cortex-a73 \
+	      -C no-redzone=y \
 	      --emit=obj -o $@ $<
 
-# obj-$(CONFIG_CPU_FREQ_GOV_PERFORMANCE)	+= cpufreq_performance.o
+obj-$(CONFIG_CPU_FREQ_GOV_PERFORMANCE)	+= cpufreq_performance.o
 # obj-$(CONFIG_CPU_FREQ_GOV_POWERSAVE)	+= cpufreq_powersave.o
 # obj-$(CONFIG_CPU_FREQ_GOV_USERSPACE)	+= cpufreq_userspace.o
 # obj-$(CONFIG_CPU_FREQ_GOV_ONDEMAND)	+= cpufreq_ondemand.o
-# obj-$(CONFIG_CPU_FREQ_GOV_CONSERVATIVE)	+= cpufreq_conservative.o
+obj-$(CONFIG_CPU_FREQ_GOV_CONSERVATIVE)	+= cpufreq_conservative.o
 obj-$(CONFIG_CPU_FREQ_GOV_COMMON)		+= cpufreq_governor.o
 obj-$(CONFIG_CPU_FREQ_GOV_ATTR_SET)	+= cpufreq_governor_attr_set.o
 obj-$(CONFIG_CPU_BOOST)			+= cpu-boost.o

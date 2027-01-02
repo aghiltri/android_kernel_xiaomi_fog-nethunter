@@ -20,6 +20,7 @@ obj-$(CONFIG_BLK_DEV_THROTTLING)	+= blk-throttle.o
 obj-$(CONFIG_BLK_CGROUP_IOLATENCY)	+= blk-iolatency.o
 obj-y	+= deadline-iosched.o
 obj-y	+= mq-deadline.o
+obj-$(CONFIG_MQ_IOSCHED_ADIOS)	+= adios.o
 obj-$(CONFIG_MQ_IOSCHED_KYBER)	+= kyber-iosched.o
 bfq-y				:= bfq-iosched.o bfq-wf2q.o bfq-cgroup.o
 obj-$(CONFIG_IOSCHED_BFQ)	+= bfq.o
@@ -41,3 +42,23 @@ obj-$(CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK)	+= blk-crypto-fallback.o
 obj-y += columbina-iosched.o
 obj-$(CONFIG_IOSCHED_ADIOS) += adios-iosched.o
 obj-$(CONFIG_IOSCHED_ANXIETY)	+= anxiety-iosched.o
+obj-$(CONFIG_IOSCHED_LULLABY) += lullaby_iosched_mod.o
+lullaby_iosched_mod-y := lullaby-iosched.o lullaby_core.o
+
+CFLAGS_REMOVE_lullaby-iosched.o := $(CC_FLAGS_LTO) -mllvm -polly
+
+RUST_TARGET := aarch64-unknown-none-softfloat
+
+$(obj)/lullaby_core.o: $(src)/lullaby_core.rs FORCE
+	rustc --crate-type=lib \
+	      --target=$(RUST_TARGET) \
+	      --edition=2021 \
+	      -C opt-level=2 \
+	      -C panic=abort \
+	      -C relocation-model=static \
+	      -C code-model=small \
+	      -C target-cpu=cortex-a73 \
+	      -C no-redzone=y \
+	      --emit=obj -o $@ $<
+
+CFLAGS_adios.o += -std=gnu11 -Wno-declaration-after-statement

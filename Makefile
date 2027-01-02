@@ -10,7 +10,6 @@ NAME = "People's Front"
 # More info can be located in ./README
 # Comments in this file are targeted only to the developer, do not
 # expect to learn how to build the kernel reading this file.
-subdir-ccflags-y += -O3
 # That's our default target when none is given on the command line
 PHONY := _all
 _all:
@@ -699,9 +698,14 @@ KBUILD_CFLAGS	+= $(call cc-disable-warning, int-in-bool-context)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, address-of-packed-member)
 
 ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
-KBUILD_CFLAGS   += -Os
+KBUILD_CFLAGS   += -O3
 else
 KBUILD_CFLAGS   += -O3
+
+# LLVM Polly
+ifdef CONFIG_LLVM_POLLY
+  KBUILD_CFLAGS += -mllvm -polly
+endif
 endif
 
 # Tell gcc to never replace conditional load with a non-conditional one
